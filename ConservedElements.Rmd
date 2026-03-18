@@ -1,0 +1,403 @@
+---
+title: "PhastCons"
+output:
+  pdf_document: default
+  html_document: default
+date: "2026-03-18"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r cars}
+library(magrittr) 
+library(ggplot2)
+library(dplyr) 
+```
+
+## Download data
+
+```{r cars}
+require("rphast") 
+
+# read alignment
+# set path to common/denisova/const
+align <- read.msa("sol1.maf")
+# read gene annotations from a UCSC "genepred" file
+feats <- read.feat("sol1.gp")
+# define tree using Newick string
+tomatoTree <- "((((tomato, potato), eggplant), pepper), petunia);"
+```
+
+## Naming issues. 
+
+The alignment makes use of Genome Browser-style sequence
+names (e.g., “sol1”), but it will be more convenient for us to use common names. The sequence names in the
+alignment must match those in the tree. 
+
+In addition, the sequence name used for the gene annotations must
+match the name of the corresponding sequence in the alignment file (now “tomato”)
+
+```{r}
+names(align)
+
+align$names <- c("tomato", "potato", "pepper", "petunia", "eggplant")
+
+names(align)
+
+unique(feats$seqname)
+
+feats$seqname <- "tomato"
+
+unique(feats$seqname)
+```
+
+# Now let us augment the gene annotations. 
+
+When reading a genepred file, RPHAST will create exon and CDS features only (with exons including both UTRs and coding regions, following the convention of GFF files). We would like to add features for introns. These particular gene annotations actually do not contain UTRs (they are derived from computational gene predictions, not mRNA/EST data), so the CDS and exon features are identical, and we can simply remove the exon features. 
+
+Finally, we will add features explicitly defining intergenic regions.
+
+```{r}
+table(feats$feature)
+
+feats <- add.introns.feat(feats)
+table(feats$feature)
+
+feats <- feats[feats$feature != "exon",]
+table(feats$feature)
+```
+
+
+# Make a feature that represents the entire chromosome. 
+
+We will ignore several thousand bases at the beginning of the reference genome for which no alignments are available by setting the "start" of the feature equal to the beginning of the aligned region
+```{r}
+wholeChrom <- feat(
+  seq="tomato", 
+  feature="all",
+  start=align$offset,
+  end=align$offset + ncol.msa(align, "tomato")
+)
+```
+
+# Annotate intergenic regions
+```{r}
+table(feats$feature)
+
+intergenicFeats <- inverse.feat(feats, region.bounds=wholeChrom)
+intergenicFeats$feature <- "intergenic"
+
+feats <- rbind.feat(feats, intergenicFeats)
+table(feats$feature)
+```
+
+# Estimate a neutral model from fourfold degenerate (4D) sites in coding regions, 
+
+using phyloFit with the predefined tree topology and the general reversible (REV) substitution model.
+```{r}
+align4d <- get4d.msa(align, feats)
+align4d
+
+neutralMod <- phyloFit(align4d, tree=tomatoTree, subst.mod="REV")
+neutralMod
+```                         
+# Use PhastCons to predict conserved elements, based on the estimated neutral model. 
+
+For now,we will use the same values for the “expected.length” and “target.coverage” parameters that were used in the original analysis of these alignments (Wang et al., Genetics 180:391-408, 2008). Below we will consider an alterative way of setting these parameters.
+```{r}
+?phastCons
+
+pc <- phastCons(
+  align, 
+  neutralMod, 
+  rho = 0.3,
+  target.coverage=0.125, 
+  expected.length=6,
+  viterbi=TRUE
+)
+names(pc)
+
+pc
+```
+# Let's get a description of conserved elements 
+
+and check how many values are predicted to be conserved
+```{r}
+consElements <- pc$most.conserved
+consElements
+
+coverage.feat(consElements)
+```
+   
+# Let's calculate the fraction of bases covered by conserved elements
+```{r}
+coverage.feat(consElements)/coverage.feat(wholeChrom)
+```
+   
+# The posterior probabilities for every base and the overall likelihood:
+```{r}
+names(pc$post.prob.wig)
+dim(pc$post.prob.wig)
+
+pc$likelihood
+```
+
+# Let's look at posterior probabilities in conserved regions
+```{r}
+consElements
+pc$post.prob.wig %>% filter((42717 <= coord) & (coord<= 42782))
+```
+   
+# Let's plot the gene and conserved elements annotations for a genomic segment of interest. 
+
+We will make use of functions in RPHAST that allow “tracks” to be defined and then plotted in a browser-like display.
+
+```{r}
+# take cds
+codingFeats <- feats[feats$feature=="CDS",]
+
+# take genes
+geneTrack <- as.track.feat(codingFeats, "genes", is.gene=TRUE)
+geneTrack
+
+# take conservative elements
+consElTrack <- as.track.feat(consElements, "phastCons most conserved", col="red")
+
+phastConsScoreTrack <- as.track.wig(
+  wig=pc$post.prob.wig,
+  name="phastCons post prob", 
+  col="red", 
+  ylim=c(0, 1)
+)
+
+plot.track(
+  list(geneTrack, consElTrack, phastConsScoreTrack), 
+  xlim=c(60000, 68000), 
+  cex.labels=1.25, 
+  cex.axis=1.25, 
+  cex.lab=1.5
+)
+```                         
+# Let's look at whole chromosome (your code)
+- Why is not the entire sequence of chromosome 2 covered by phastCons scores?
+```{r}
+# your code
+plot.track(
+  ...
+)
+```
+- How many conserved regions are located outside of genes?
+```{r}
+outside <- consElements[
+  !sapply(1:nrow(consElements), function(i)
+    any(consElements$start[i] <= codingFeats$end & consElements$end[i] >= codingFeats$start)
+  ),
+]
+
+# your code
+```
+
+# Prepare visualization of conserved elements outside of genes:
+```{r}
+# your code
+```
+
+# Additionally, select some conserved element outside the gene and try to characterize its functional role
+```{r}
+# your code
+```
+
+# Let's add the information about acceleration:
+```{r}
+pp <- phyloP(
+  neutralMod, 
+  align, 
+  method="LRT", 
+  mode="CONACC"
+)
+
+names(pp)
+
+dim(pp)
+
+pp
+```
+
+# Let's add information on acceleration/conservation on our track
+```{r}
+phyloPTrack <- as.track.wig(
+  coord=pp$coord, 
+  score=pp$score, 
+  name="phyloP score",
+  col="blue", 
+  smooth=TRUE, 
+  horiz.line=0
+)
+
+plot.track(
+  list(geneTrack, consElTrack, phastConsScoreTrack, phyloPTrack), 
+  cex.labels=1.25, 
+  cex.axis=1.25, 
+  cex.lab=1.5
+)
+```
+
+Now let us examine the predicted conserved elements in more detail. We will start by plotting their length
+distributions. We will plot distributions for all elements, and for the subsets of elements that primarily fall
+in coding or noncoding regions.
+
+# Obtain elements that overlap codingFeats by at least 50 percent and by less than 50 percent
+```{r}
+ce <- pc$most.conserved
+codingConsEle <- overlap.feat(ce, codingFeats, min.percent=0.5)
+noncodingConsEle <- overlap.feat(ce, codingFeats, min.percent=0.5, overlapping=FALSE)
+```
+
+# Plot results
+```{r}
+# Создаем data frame с данными
+df_combined <- rbind(
+  data.frame(type = "CE", x = density.feat(ce)$x, y = density.feat(ce)$y),
+  data.frame(type = "Coding", x = density.feat(codingConsEle)$x, y = density.feat(codingConsEle)$y),
+  data.frame(type = "Noncoding", x = density.feat(noncodingConsEle)$x, y = density.feat(noncodingConsEle)$y)
+)
+
+# Рисуем график
+ggplot(df_combined, aes(x = x, y = y, color = type)) +
+  geom_line() +
+  scale_color_manual(values = c("CE" = "black", "Coding" = "red", "Noncoding" = "blue")) +
+  labs(title = "Element Length by Type", x = "Length", y = "Density") +
+  ylim(0, 0.018) +
+  theme_minimal() +
+  theme(plot.margin = margin(2, 2, 2, 2))
+```
+# Let us examine the relationship between conserved elements and annotations of different types.
+
+First, we will plot the fold-enrichment of annotation types within conserved elements, as compared with the
+genomic segment as a whole. 
+```{r}
+par(mfrow=c(2, 2), cex.main=1.5, cex.lab=1.5, cex.axis=1.5, mar=c(5,5,4,2))
+
+# look at fold-enrichment of each annotation type by conserved element
+enrich <- enrichment.feat(ce, feats, wholeChrom)
+col <- rainbow(nrow(enrich))
+
+ggplot(enrich, aes(x = type, y = enrichment, fill = type)) +
+  geom_bar(stat = "identity") +
+  scale_fill_manual(values = setNames(col, enrich$type)) +
+  labs(
+    title = "Enrichment of\nConserved Elements",
+    y = "Fold Enrichment",
+    x = ""
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5),
+    legend.position = "none", 
+    axis.text.x = element_text(angle = 45, hjust = 1) 
+  )
+```
+Second, we will plot the composition of conserved elements by annotation type, and compare it with the “background” composition for the entire region.
+```{r}
+# look at the composition of the conserved elements
+comp <- composition.feat(ce, feats)
+pie(
+  comp$composition, 
+  col=rainbow(nrow(comp)), 
+  radius=1.0,
+  main="Composition of\nConserved Elements", 
+  labels=NA
+)
+```
+
+```{r}
+# compare with background composition
+comp <- composition.feat(wholeChrom, feats)
+pie(
+  comp$composition, 
+  col=rainbow(nrow(comp)), 
+  radius=1.0,
+  main="Background\nComposition", 
+  labels=NA
+)
+```
+
+# Let's run phastCons again, 
+
+but this time instead of fixing the the transition probabilities between the conserved and nonconserved states by specifying the “expected.length” and “target.coverage” parameters,we we will allow it to estimate these probabilities by maximum likelihood. 
+
+It does this using an expectation maximization (EM) algorithm.
+```{r}
+pcEM <- phastCons(
+  align, 
+  neutralMod, 
+  viterbi=TRUE, 
+  estimate.transitions=TRUE
+)
+names(pcEM)
+
+pcEM$transition.rates
+
+pcEM$likelihood
+```
+
+# Let us now compare the coverage with and without estimation of the transition probabilities. 
+
+We can use the “coverage.feat” function to examine the intersection properties of the two sets of elements. We can also plot them along the genomic region for visual comparison.
+```{r}
+?coverage.feat
+
+coverage.feat(pcEM$most.conserved)
+
+coverage.feat(pcEM$most.conserved, pc$most.conserved)
+
+coverage.feat(pcEM$most.conserved, pc$most.conserved, or=TRUE)
+
+coverage.feat(
+  pcEM$most.conserved, 
+  pc$most.conserved,
+  not=c(FALSE, TRUE)
+)
+
+coverage.feat(
+  pcEM$most.conserved, 
+  pc$most.conserved,
+  not=c(TRUE, FALSE)
+)
+
+plot.track(
+  list(
+    as.track.feat(pc$most.conserved, name="No estimation"),
+    as.track.feat(pcEM$most.conserved, name="With estimation")
+  )
+)
+```
+
+# Let's compare the length distributions
+```{r}
+most_conserved_pc <- density.feat(pc$most.conserved)
+most_conserved_em <- density.feat(pcEM$most.conserved)
+
+df_combined <- rbind(
+  data.frame(type = "PC", x = most_conserved_pc$x, y = most_conserved_pc$y),
+  data.frame(type = "EM", x = most_conserved_em$x, y = most_conserved_em$y)
+)
+
+ggplot(df_combined, aes(x = x, y = y, color = type)) +
+  geom_line() +
+  scale_color_manual(values = c("PC" = "red", "EM" = "blue")) +
+  labs(title = "Element Length by Type", x = "Length", y = "Density") +
+  ylim(0, 0.018) +
+  theme_minimal() +
+  theme(plot.margin = margin(2, 2, 2, 2))
+```
+
+What has happened here? 
+
+It turns out that maximum likelihood estimation tends to produce small transition probabilities in the HMM, which leads to long conserved elements, containing many nonconserved as well as conserved bases. 
+
+While this approach leads to higher likelihoods, it is generally not as useful biologically. In general, we recommend using the “expected.length” and “target.coverage” parameters instead, and tuning them in an appropriate way. 
+
+For more discussion of this issue, see the phastCons “HOWTO” (http://compgen.bscb.cornell.edu/phast/phastCons-HOWTO.html) and the Supplementary Material of the phastCons paper (Siepel et al., Genome Res. 15:1034-1050, 2005)
